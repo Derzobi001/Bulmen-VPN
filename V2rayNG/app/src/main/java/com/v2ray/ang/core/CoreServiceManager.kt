@@ -57,11 +57,9 @@ object CoreServiceManager {
     private val failoverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var failoverJob: Job? = null
 
-    private companion object {
-        const val FAILOVER_CHECK_INTERVAL_MS = 45_000L
-        const val FAILOVER_CONFIRMATION_COUNT = 2
-        const val FAILOVER_SETTLE_DELAY_MS = 4_000L
-    }
+    private const val FAILOVER_CHECK_INTERVAL_MS = 45_000L
+    private const val FAILOVER_CONFIRMATION_COUNT = 2
+    private const val FAILOVER_SETTLE_DELAY_MS = 4_000L
 
     @Volatile
     private var isReloading = false
