@@ -223,11 +223,20 @@ object AngConfigManager {
             }
 
             var count = 0
+            // Clipboard content may contain a BOM, zero-width characters or
+            // surrounding whitespace. Normalize each line before URL validation.
             servers.lines()
+                .map { line ->
+                    line.filterNot {
+                        it == '\uFEFF' || it == '\u200B' || it == '\u200C' ||
+                            it == '\u200D' || it == '\u2060'
+                    }.trim()
+                }
+                .filter { it.isNotEmpty() }
                 .distinct()
-                .forEach { str ->
-                    if (Utils.isValidSubUrl(str)) {
-                        count += importUrlAsSubscription(str)
+                .forEach { url ->
+                    if (Utils.isValidSubUrl(url)) {
+                        count += importUrlAsSubscription(url)
                     }
                 }
             return count
