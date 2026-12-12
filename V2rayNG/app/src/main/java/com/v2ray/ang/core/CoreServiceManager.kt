@@ -33,6 +33,7 @@ import com.v2ray.ang.util.Utils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.ensureActive
@@ -53,6 +54,14 @@ object CoreServiceManager {
     private var browserDialer: IDialerService? = null
     private var networkMonitor: NetworkMonitor? = null
     private val connectionTestScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val failoverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var failoverJob: Job? = null
+
+    private companion object {
+        const val FAILOVER_CHECK_INTERVAL_MS = 45_000L
+        const val FAILOVER_CONFIRMATION_COUNT = 2
+        const val FAILOVER_SETTLE_DELAY_MS = 4_000L
+    }
 
     @Volatile
     private var isReloading = false
@@ -123,6 +132,7 @@ object CoreServiceManager {
         currentVpnInterface = vpnInterface
         launchCore(service, vpnInterface)
         startNetworkMonitor(service)
+        startFailoverMonitor()
     }
 
     @Throws(Exception::class)
@@ -190,6 +200,8 @@ object CoreServiceManager {
      * @return True if the core was stopped successfully, false otherwise.
      */
     fun stopCoreLoop(): Boolean {
+        failoverJob?.cancel()
+        failoverJob = null
         connectionTestScope.coroutineContext.cancelChildren()
         val service = getService() ?: return false
 
@@ -252,6 +264,7 @@ object CoreServiceManager {
      *
      * @return True if the core is running again.
      */
+    @Synchronized
     private fun reloadCore(): Boolean {
         if (isReloading) return false
         val service = getService() ?: return false
@@ -273,6 +286,123 @@ object CoreServiceManager {
             val message = e.message?.takeUnless { it.isBlank() } ?: e.javaClass.simpleName
             LogUtil.e(AppConfig.TAG, "StartCore-Manager: Failed to reload core: $message", e)
             MessageHelper.sendMsg2UI(service, AppConfig.MSG_STATE_START_FAILURE, message)
+            false
+        } finally {
+            isReloading = false
+        }
+    }
+
+    /**
+     * Periodically checks the active proxy through the tunnel. Two consecutive failed checks
+     * trigger a bounded failover attempt within the current subscription only.
+     */
+    private fun startFailoverMonitor() {
+        if (failoverJob?.isActive == true) return
+        failoverJob = failoverScope.launch {
+            var consecutiveFailures = 0
+            while (true) {
+                delay(FAILOVER_CHECK_INTERVAL_MS)
+                if (!isRunning() || isReloading) {
+                    consecutiveFailures = 0
+                    continue
+                }
+
+                val healthy = isCurrentConnectionHealthy()
+                if (healthy) {
+                    consecutiveFailures = 0
+                } else {
+                    consecutiveFailures++
+                    LogUtil.w(
+                        AppConfig.TAG,
+                        "AutoFailover: connection check failed ($consecutiveFailures/$FAILOVER_CONFIRMATION_COUNT)"
+                    )
+                    if (consecutiveFailures >= FAILOVER_CONFIRMATION_COUNT) {
+                        performAutomaticFailover()
+                        consecutiveFailures = 0
+                    }
+                }
+            }
+        }
+    }
+
+    private fun isCurrentConnectionHealthy(): Boolean {
+        return try {
+            val first = coreController.measureDelay(SettingsManager.getDelayTestUrl())
+            if (first >= 0L) {
+                true
+            } else {
+                coreController.measureDelay(SettingsManager.getDelayTestUrl(true)) >= 0L
+            }
+        } catch (e: Exception) {
+            LogUtil.w(AppConfig.TAG, "AutoFailover: health check error", e)
+            false
+        }
+    }
+
+    /**
+     * Tries the remaining profiles from the active subscription in their saved order.
+     * A failed attempt never changes the service lifecycle or treats a user-requested stop as
+     * a connection failure. The original profile is restored if no alternative passes the check.
+     */
+    @Synchronized
+    private fun performAutomaticFailover(): Boolean {
+        if (!isRunning() || isReloading) return false
+        val originalGuid = MmkvManager.getSelectServer() ?: return false
+        val activeProfile = currentConfig ?: return false
+        val subscriptionId = activeProfile.subscriptionId
+            .takeIf { it.isNotBlank() }
+            ?: AppConfig.DEFAULT_SUBSCRIPTION_ID
+        val candidates = MmkvManager.decodeServerList(subscriptionId)
+            .asSequence()
+            .filter { it != originalGuid }
+            .filter { MmkvManager.decodeServerConfig(it) != null }
+            .distinct()
+            .toList()
+
+        if (candidates.isEmpty()) {
+            LogUtil.w(AppConfig.TAG, "AutoFailover: no alternative servers in subscription")
+            return false
+        }
+
+        LogUtil.w(AppConfig.TAG, "AutoFailover: trying ${candidates.size} alternative server(s)")
+        for (guid in candidates) {
+            if (!switchCoreToServer(guid)) continue
+            delay(FAILOVER_SETTLE_DELAY_MS)
+            if (isRunning() && isCurrentConnectionHealthy()) {
+                LogUtil.i(
+                    AppConfig.TAG,
+                    "AutoFailover: connected to ${currentConfig?.remarks.orEmpty()}"
+                )
+                return true
+            }
+            LogUtil.w(
+                AppConfig.TAG,
+                "AutoFailover: server ${currentConfig?.remarks.orEmpty()} did not pass health check"
+            )
+        }
+
+        LogUtil.e(AppConfig.TAG, "AutoFailover: no working alternative; restoring previous selection")
+        switchCoreToServer(originalGuid)
+        return false
+    }
+
+    @Synchronized
+    private fun switchCoreToServer(guid: String): Boolean {
+        val service = getService() ?: return false
+        val tunFd = currentVpnInterface
+        if (isReloading) return false
+
+        isReloading = true
+        return try {
+            if (isRunning()) {
+                coreController.stopLoop()
+            }
+            MmkvManager.setSelectServer(guid)
+            launchCore(service, tunFd, isReload = true)
+            true
+        } catch (e: Exception) {
+            val message = e.message?.takeUnless { it.isBlank() } ?: e.javaClass.simpleName
+            LogUtil.e(AppConfig.TAG, "AutoFailover: failed to start candidate $guid: $message", e)
             false
         } finally {
             isReloading = false
