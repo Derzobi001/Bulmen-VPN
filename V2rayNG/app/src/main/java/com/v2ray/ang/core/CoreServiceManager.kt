@@ -67,6 +67,8 @@ object CoreServiceManager {
     @Volatile
     private var isFailingOver = false
 
+    private val failedServerUntil = mutableMapOf<String, Long>()
+
     /** Tun descriptor the core was started with, null in the proxy only and root run modes. */
     private var currentVpnInterface: ParcelFileDescriptor? = null
 
@@ -354,9 +356,13 @@ object CoreServiceManager {
         val subscriptionId = activeProfile.subscriptionId
             .takeIf { it.isNotBlank() }
             ?: AppConfig.DEFAULT_SUBSCRIPTION_ID
+        val now = System.currentTimeMillis()
+        failedServerUntil.entries.removeAll { it.value <= now }
+        failedServerUntil[originalGuid] = now + 5 * 60_000L
         val candidates = MmkvManager.decodeServerList(subscriptionId)
             .asSequence()
             .filter { it != originalGuid }
+            .filter { failedServerUntil[it] == null }
             .filter { MmkvManager.decodeServerConfig(it) != null }
             .distinct()
             .toList()
@@ -371,12 +377,14 @@ object CoreServiceManager {
             if (!switchCoreToServer(guid)) continue
             delay(FAILOVER_SETTLE_DELAY_MS)
             if (isRunning() && isCurrentConnectionHealthy()) {
+                failedServerUntil.remove(guid)
                 LogUtil.i(
                     AppConfig.TAG,
                     "AutoFailover: connected to ${currentConfig?.remarks.orEmpty()}"
                 )
                 return true
             }
+            failedServerUntil[guid] = System.currentTimeMillis() + 5 * 60_000L
             LogUtil.w(
                 AppConfig.TAG,
                 "AutoFailover: server ${currentConfig?.remarks.orEmpty()} did not pass health check"
