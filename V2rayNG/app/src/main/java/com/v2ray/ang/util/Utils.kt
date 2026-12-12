@@ -51,7 +51,12 @@ object Utils {
     fun getClipboard(context: Context): String {
         return try {
             val cmb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cmb.primaryClip?.getItemAt(0)?.text.toString()
+            val clip = cmb.primaryClip ?: return ""
+            if (clip.itemCount == 0) return ""
+            val item = clip.getItemAt(0)
+            // coerceToText handles plain text, URI and Intent clip items.
+            val text = item.coerceToText(context)?.toString().orEmpty()
+            text.trim().removePrefix("\uFEFF").trim()
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Failed to get clipboard content", e)
             ""
