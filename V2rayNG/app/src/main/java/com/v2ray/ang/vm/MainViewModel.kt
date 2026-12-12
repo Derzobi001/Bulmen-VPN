@@ -626,6 +626,15 @@ class MainViewModel(
     private fun importClipboardAsync() {
         try {
             val text = Utils.getClipboard(app)
+                .filterNot {
+                    it == '\uFEFF' || it == '\u200B' || it == '\u200C' ||
+                        it == '\u200D' || it == '\u2060'
+                }
+                .trim()
+            if (text.isBlank()) {
+                toastError(R.string.toast_none_data_clipboard)
+                return
+            }
             importBatchConfig(text)
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Failed to import config from clipboard", e)
