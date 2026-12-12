@@ -382,6 +382,9 @@ object CoreServiceManager {
                     AppConfig.TAG,
                     "AutoFailover: connected to ${currentConfig?.remarks.orEmpty()}"
                 )
+                getService()?.let { service ->
+                    MessageHelper.sendMsg2UI(service, AppConfig.MSG_STATE_START_SUCCESS, "")
+                }
                 return true
             }
             failedServerUntil[guid] = System.currentTimeMillis() + 5 * 60_000L
