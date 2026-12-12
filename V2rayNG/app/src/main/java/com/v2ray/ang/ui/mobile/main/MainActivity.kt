@@ -120,6 +120,7 @@ open class MainActivity : HelperBaseComponentActivity() {
             MainAction.TestCurrentServer -> handleLayoutTestClick()
             MainAction.ImportQRcode -> importQRcode()
             MainAction.ImportConfigLocal -> importConfigLocal()
+            MainAction.ImportSubscriptionUrl -> startActivity(Intent(this, SubEditActivity::class.java))
             is MainAction.ImportManually -> importManually(action.type)
             MainAction.RestartService -> LauncherManager.restartServiceOrStart(this, ::requestServiceStart)
             MainAction.LocateSelectedServer -> mainViewModel.triggerLocateSelectedServer()
