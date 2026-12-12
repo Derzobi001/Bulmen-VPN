@@ -66,6 +66,9 @@ object CoreServiceManager {
     @Volatile
     private var isReloading = false
 
+    @Volatile
+    private var isFailingOver = false
+
     /** Tun descriptor the core was started with, null in the proxy only and root run modes. */
     private var currentVpnInterface: ParcelFileDescriptor? = null
 
@@ -344,9 +347,10 @@ object CoreServiceManager {
      * A failed attempt never changes the service lifecycle or treats a user-requested stop as
      * a connection failure. The original profile is restored if no alternative passes the check.
      */
-    @Synchronized
-    private fun performAutomaticFailover(): Boolean {
-        if (!isRunning() || isReloading) return false
+    private suspend fun performAutomaticFailover(): Boolean {
+        if (!isRunning() || isReloading || isFailingOver) return false
+        isFailingOver = true
+        try {
         val originalGuid = MmkvManager.getSelectServer() ?: return false
         val activeProfile = currentConfig ?: return false
         val subscriptionId = activeProfile.subscriptionId
@@ -384,6 +388,9 @@ object CoreServiceManager {
         LogUtil.e(AppConfig.TAG, "AutoFailover: no working alternative; restoring previous selection")
         switchCoreToServer(originalGuid)
         return false
+        } finally {
+            isFailingOver = false
+        }
     }
 
     @Synchronized
